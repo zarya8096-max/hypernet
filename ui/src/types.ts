@@ -88,9 +88,11 @@ export interface DashboardOverview {
   quota: QuotaConfig;
 }
 
+export type ThemeId = 'light' | 'dark' | 'paper' | 'nordic';
+
 export interface AppSettings {
   language: 'fa' | 'en';
-  theme: 'light' | 'dark' | 'system';
+  theme: ThemeId;
   persianDigits: boolean;
   pollIntervalMs: number;
   demoMode: boolean;

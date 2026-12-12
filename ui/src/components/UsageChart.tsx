@@ -63,11 +63,11 @@ export const UsageChart: React.FC<UsageChartProps> = ({
       <div className="relative select-none" dir="ltr">
         <div className="mb-2 flex items-center justify-between px-1 text-xs text-[var(--text-secondary)]">
           <span className="flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 rounded-full bg-[#0D6EFF]" />
+            <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
             {t.download}: {formatSpeed(latest.rxBps, lang, persianDigits)}
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 rounded-full bg-indigo-400" />
+            <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent-secondary)]" />
             {t.upload}: {formatSpeed(latest.txBps, lang, persianDigits)}
           </span>
         </div>
@@ -87,8 +87,8 @@ export const UsageChart: React.FC<UsageChartProps> = ({
               />
             );
           })}
-          <path d={rxPath} fill="none" stroke="#0D6EFF" strokeWidth="2.5" strokeLinecap="round" />
-          <path d={txPath} fill="none" stroke="#818CF8" strokeWidth="2" strokeLinecap="round" strokeDasharray="5 3" />
+          <path d={rxPath} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" />
+          <path d={txPath} fill="none" stroke="var(--accent-secondary)" strokeWidth="1.8" strokeLinecap="round" strokeDasharray="5 3" />
         </svg>
       </div>
     );
@@ -120,7 +120,7 @@ export const UsageChart: React.FC<UsageChartProps> = ({
           <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[11px] text-[var(--text-secondary)]">
             <span>
               {t.total}:{' '}
-              <strong className="text-[#0D6EFF]">
+              <strong className="text-[var(--accent)]">
                 {formatBytes(hovered.totalBytes, lang, persianDigits)}
               </strong>
             </span>
@@ -195,12 +195,11 @@ export const UsageChart: React.FC<UsageChartProps> = ({
                 y={padTop}
                 width={slotW}
                 height={innerH}
-                fill={isHovered ? 'rgba(13, 110, 255, 0.06)' : 'transparent'}
+                fill={isHovered ? 'var(--accent-soft)' : 'transparent'}
                 rx="4"
               />
               {totalH > 0 && (
                 <>
-                  {/* Foreground portion (HyperOS Blue) */}
                   {fgH > 0 && (
                     <rect
                       x={x}
@@ -208,10 +207,9 @@ export const UsageChart: React.FC<UsageChartProps> = ({
                       width={barW}
                       height={fgH}
                       rx={bgH > 0 ? 3 : 4}
-                      fill={isHovered ? '#0B5ED7' : '#0D6EFF'}
+                      fill={isHovered ? 'var(--accent-hover)' : 'var(--accent)'}
                     />
                   )}
-                  {/* Background portion (Soft Indigo) */}
                   {bgH > 0 && (
                     <rect
                       x={x}
@@ -219,7 +217,8 @@ export const UsageChart: React.FC<UsageChartProps> = ({
                       width={barW}
                       height={bgH}
                       rx={fgH > 0 ? 2 : 4}
-                      fill="#93C5FD"
+                      fill="var(--accent-secondary)"
+                      fillOpacity="0.45"
                     />
                   )}
                 </>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ShieldAlert, ShieldCheck, Sliders } from 'lucide-react';
+import { Check, CheckCircle2, Copy, ShieldAlert, ShieldCheck, Sliders } from 'lucide-react';
 import { Lang, toLocalizedDigits, translations } from '../i18n';
 import type { QuotaConfig, SystemCapabilities } from '../types';
 import { HyperSwitch } from './HyperSwitch';
@@ -13,6 +13,7 @@ interface RulesQuotasViewProps {
 }
 
 const GB = 1024 * 1024 * 1024;
+const LINUX_CAP_CMD = 'sudo setcap cap_net_admin,cap_net_raw+ep $(which hypernet-daemon)';
 
 export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
   quota,
@@ -28,6 +29,7 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
   const [alertPct, setAlertPct] = useState(quota.alertThresholdPct);
   const [blockBgCell, setBlockBgCell] = useState(quota.blockBackgroundOnCellular);
   const [saved, setSaved] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
 
   const t = translations[lang];
   const isRtl = lang === 'fa';
@@ -45,14 +47,23 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
     setTimeout(() => setSaved(false), 2500);
   };
 
+  const copyLinuxCmd = () => {
+    if (!navigator.clipboard) return;
+    void navigator.clipboard.writeText(LINUX_CAP_CMD);
+    setCopiedCmd(true);
+    setTimeout(() => setCopiedCmd(false), 1800);
+  };
+
   return (
-    <div className="mx-auto max-w-3xl space-y-6 pb-10">
-      <h1 className="text-2xl font-bold text-[var(--text-primary)]">{t.navRules}</h1>
+    <div className="mx-auto max-w-2xl space-y-6 pb-12">
+      <h1 className="text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
+        {t.navRules}
+      </h1>
 
       {/* OS Engine Diagnostics */}
-      <div className="rounded-3xl bg-[var(--bg-surface)] p-5 shadow-xs ring-1 ring-[var(--border-subtle)]">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[var(--text-secondary)]">
+      <div className="rounded-3xl bg-[var(--bg-surface)] px-6 py-5 ring-1 ring-[var(--border-subtle)]">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-xs font-semibold text-[var(--text-muted)]">
             {t.systemHealthTitle}
           </h2>
           {capabilities.hasFirewallPrivilege ? (
@@ -67,13 +78,13 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-          <div className="rounded-2xl bg-[var(--bg-elevated)] p-3">
+          <div className="rounded-2xl bg-[var(--bg-elevated)] px-4 py-3">
             <div className="text-[var(--text-muted)]">Collector</div>
             <div className="mt-1 font-medium text-[var(--text-primary)]">
               {capabilities.collectorBackend}
             </div>
           </div>
-          <div className="rounded-2xl bg-[var(--bg-elevated)] p-3">
+          <div className="rounded-2xl bg-[var(--bg-elevated)] px-4 py-3">
             <div className="text-[var(--text-muted)]">Firewall</div>
             <div className="mt-1 font-medium text-[var(--text-primary)]">
               {capabilities.firewallBackend}
@@ -81,15 +92,40 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
           </div>
         </div>
         <p className="mt-3 text-xs text-[var(--text-secondary)]">{capabilities.statusMessage}</p>
+
+        {!capabilities.hasFirewallPrivilege && (
+          <div className="mt-4 rounded-2xl bg-[var(--bg-elevated)] px-4 py-3 text-xs">
+            {capabilities.osName === 'windows' ? (
+              <p className="text-[var(--text-secondary)]">{t.elevationHintWin}</p>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="text-[var(--text-secondary)]">{t.elevationHintLinux}</div>
+                <div className="flex items-center justify-between gap-2">
+                  <code dir="ltr" className="truncate font-mono text-[11px] text-[var(--text-primary)]">
+                    {LINUX_CAP_CMD}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={copyLinuxCmd}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] ring-1 ring-[var(--border-subtle)]"
+                  >
+                    {copiedCmd ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedCmd ? t.copied : t.copyPath}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Quota Policy Form */}
       <form
         onSubmit={handleSave}
-        className="space-y-5 rounded-3xl bg-[var(--bg-surface)] p-5 shadow-xs ring-1 ring-[var(--border-subtle)]"
+        className="space-y-5 rounded-3xl bg-[var(--bg-surface)] px-6 py-5 ring-1 ring-[var(--border-subtle)]"
       >
-        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)]">
-          <Sliders size={16} className="text-[#0D6EFF]" />
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-muted)]">
+          <Sliders size={14} className="text-[var(--accent)]" />
           {t.quotaTitle}
         </div>
 
@@ -102,7 +138,7 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
               max={5000}
               value={dailyGb}
               onChange={(e) => setDailyGb(Number(e.target.value) || 1)}
-              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-semibold text-[var(--text-primary)] outline-none focus:border-[#0D6EFF]"
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-semibold text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </label>
 
@@ -114,7 +150,7 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
               max={50000}
               value={monthlyGb}
               onChange={(e) => setMonthlyGb(Number(e.target.value) || 1)}
-              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-semibold text-[var(--text-primary)] outline-none focus:border-[#0D6EFF]"
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-semibold text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </label>
 
@@ -129,7 +165,7 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
               step={5}
               value={alertPct}
               onChange={(e) => setAlertPct(Number(e.target.value))}
-              className="mt-3 w-full accent-[#0D6EFF]"
+              className="mt-3 w-full accent-[var(--accent)]"
             />
           </label>
         </div>
@@ -149,7 +185,7 @@ export const RulesQuotasView: React.FC<RulesQuotasViewProps> = ({
         <div className="flex items-center gap-3 pt-1">
           <button
             type="submit"
-            className="rounded-full bg-[#0D6EFF] px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0B5ED7]"
+            className="rounded-full bg-[var(--accent)] px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--accent-hover)]"
           >
             {t.saveQuota}
           </button>

@@ -57,7 +57,7 @@ struct RuleUpdateResponse {
     message: String,
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -83,20 +83,24 @@ async fn main() {
         tx: tx.clone(),
     };
 
-    // Background polling loop
+    // Background polling loop: skips JSON serialization & SQLite read queries when no UI client is attached
     tokio::spawn(async move {
         loop {
             let interval_ms = engine
                 .get_settings()
                 .map(|s| s.poll_interval_ms.clamp(500, 10_000))
                 .unwrap_or(1500);
-            match engine.poll_once() {
-                Ok(snapshot) => {
-                    if let Ok(json) = serde_json::to_string(&snapshot) {
-                        let _ = tx.send(json);
+            if tx.receiver_count() > 0 {
+                match engine.poll_once() {
+                    Ok(snapshot) => {
+                        if let Ok(json) = serde_json::to_string(&snapshot) {
+                            let _ = tx.send(json);
+                        }
                     }
+                    Err(e) => error!("Poll error: {e}"),
                 }
-                Err(e) => error!("Poll error: {e}"),
+            } else if let Err(e) = engine.poll_background_only() {
+                error!("Background poll error: {e}");
             }
             tokio::time::sleep(Duration::from_millis(interval_ms)).await;
         }

@@ -83,7 +83,12 @@ impl FirewallController for LinuxFirewall {
     }
 }
 
-pub fn build_nft_script(tag: &str, _exe_path: &str, rule: &AppRule, is_foreground: bool) -> String {
+pub fn build_nft_script(
+    tag: &str,
+    exe_path: &str,
+    rule: &AppRule,
+    is_foreground: bool,
+) -> String {
     let table = format!("hypernet_{tag}");
     let mut lines = vec![
         format!("add table inet {table}"),
@@ -91,28 +96,47 @@ pub fn build_nft_script(tag: &str, _exe_path: &str, rule: &AppRule, is_foregroun
         format!("add chain inet {table} output {{ type filter hook output priority 0; policy accept; }}"),
     ];
 
+    let uid_match = detect_exe_owner_uid(exe_path)
+        .filter(|&u| u > 0)
+        .map(|u| format!("meta skuid {u} "))
+        .unwrap_or_default();
+
     let bg_blocked = !rule.allow_background && !is_foreground;
     if bg_blocked {
-        lines.push(format!("add rule inet {table} output counter drop"));
+        lines.push(format!("add rule inet {table} output {uid_match}counter drop"));
         return lines.join("\n");
     }
 
     if !rule.allow_wifi {
         lines.push(format!(
-            "add rule inet {table} output oifname {{ \"wlan*\", \"wlp*\" }} counter drop"
+            "add rule inet {table} output {uid_match}oifname {{ \"wlan*\", \"wlp*\" }} counter drop"
         ));
     }
     if !rule.allow_ethernet {
         lines.push(format!(
-            "add rule inet {table} output oifname {{ \"eth*\", \"en*\" }} counter drop"
+            "add rule inet {table} output {uid_match}oifname {{ \"eth*\", \"en*\" }} counter drop"
         ));
     }
     if !rule.allow_cellular {
         lines.push(format!(
-            "add rule inet {table} output oifname {{ \"wwan*\", \"rmnet*\", \"usb*\", \"ppp*\" }} counter drop"
+            "add rule inet {table} output {uid_match}oifname {{ \"wwan*\", \"rmnet*\", \"usb*\", \"ppp*\" }} counter drop"
         ));
     }
     lines.join("\n")
+}
+
+fn detect_exe_owner_uid(exe_path: &str) -> Option<u32> {
+    if exe_path.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = fs::metadata(exe_path) {
+            return Some(meta.uid());
+        }
+    }
+    None
 }
 
 fn is_effective_root() -> bool {
@@ -138,4 +162,42 @@ fn which_exists(bin: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_expected_nft_rules_for_disabled_interfaces() {
+        let rule = AppRule {
+            app_id: "chrome".into(),
+            allow_wifi: false,
+            allow_ethernet: true,
+            allow_cellular: false,
+            allow_background: true,
+            updated_at: 1,
+        };
+        let script = build_nft_script("abc123", "", &rule, true);
+        assert!(script.contains("wlan*"));
+        assert!(!script.contains("eth*"));
+        assert!(script.contains("wwan*"));
+    }
+
+    #[test]
+    fn generates_background_drop_when_not_foreground() {
+        let rule = AppRule {
+            app_id: "chrome".into(),
+            allow_wifi: true,
+            allow_ethernet: true,
+            allow_cellular: true,
+            allow_background: false,
+            updated_at: 1,
+        };
+        let fg_script = build_nft_script("abc123", "", &rule, true);
+        assert!(!fg_script.contains("counter drop"));
+
+        let bg_script = build_nft_script("abc123", "", &rule, false);
+        assert!(bg_script.contains("output counter drop"));
+    }
 }

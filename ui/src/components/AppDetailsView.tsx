@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
 import {
-  Activity,
   ArrowLeft,
   ArrowRight,
+  Check,
+  ChevronDown,
   ChevronsUpDown,
-  Network,
-  ShieldAlert,
-  Smartphone,
-  Wifi,
-  Cable,
+  Copy,
+  ShieldBan,
+  ShieldCheck,
 } from 'lucide-react';
 import { formatBytes, formatSpeed, Lang, toLocalizedDigits, translations } from '../i18n';
 import type { AppDetail, AppRule, InterfaceKind, TimeRange } from '../types';
@@ -45,6 +44,8 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
 }) => {
   const [filterOpen, setFilterOpen] = useState(false);
   const [chartMode, setChartMode] = useState<'hourly' | 'live'>('hourly');
+  const [showSockets, setShowSockets] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
 
   const t = translations[lang];
@@ -70,104 +71,141 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
     }
   };
 
+  const allAllowed =
+    summary.rule.allowWifi &&
+    summary.rule.allowEthernet &&
+    summary.rule.allowCellular &&
+    summary.rule.allowBackground;
+
+  const toggleAll = async () => {
+    const next = !allAllowed;
+    setUpdatingKey('all');
+    try {
+      await onUpdateRule({
+        appId: summary.appId,
+        allowWifi: next,
+        allowEthernet: next,
+        allowCellular: next,
+        allowBackground: next,
+      });
+    } finally {
+      setUpdatingKey(null);
+    }
+  };
+
+  const copyExePath = () => {
+    if (!summary.exePath || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(summary.exePath);
+    setCopiedPath(true);
+    setTimeout(() => setCopiedPath(false), 1800);
+  };
+
   const fgPct =
     summary.totalBytes > 0
       ? Math.round((summary.foregroundBytes / summary.totalBytes) * 100)
       : 100;
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 pb-10">
-      {/* Top Bar matching Xiaomi "جزئیات" header */}
+    <div className="mx-auto max-w-2xl space-y-6 pb-12">
+      {/* Calm Xiaomi-style Top Bar */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           {onBackMobile && (
             <button
               type="button"
               onClick={onBackMobile}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-subtle)] transition hover:bg-[var(--bg-elevated)] lg:hidden"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition hover:bg-[var(--bg-elevated)] lg:hidden"
               aria-label="Back"
             >
               {isRtl ? <ArrowRight size={18} /> : <ArrowLeft size={18} />}
             </button>
           )}
-          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+          <h1 className="text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
             {t.detailsTitle}
           </h1>
         </div>
 
         <div className="flex items-center gap-2">
-          {summary.isActive ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-              {t.activeNow}
-              {summary.pids[0] ? ` · PID ${toLocalizedDigits(summary.pids[0], useFaDigits)}` : ''}
-            </span>
-          ) : (
-            <span className="inline-flex items-center rounded-full bg-[var(--bg-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
-              {t.idle}
+          {(summary.rxBps > 0 || summary.txBps > 0) && (
+            <span className="hidden text-xs font-medium text-[var(--text-secondary)] sm:inline">
+              ↓ {formatSpeed(summary.rxBps, lang, persianDigits)} · ↑{' '}
+              {formatSpeed(summary.txBps, lang, persianDigits)}
             </span>
           )}
+          <button
+            type="button"
+            disabled={updatingKey === 'all'}
+            onClick={() => void toggleAll()}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition ${
+              allAllowed
+                ? 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-rose-500'
+                : 'bg-[var(--accent-soft)] text-[var(--accent)]'
+            }`}
+          >
+            {allAllowed ? <ShieldBan size={13} /> : <ShieldCheck size={13} />}
+            {allAllowed ? t.blockAll : t.allowAll}
+          </button>
         </div>
       </div>
 
-      {/* App Identity Card */}
-      <div className="rounded-3xl bg-[var(--bg-surface)] p-5 shadow-xs ring-1 ring-[var(--border-subtle)]">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <AppIcon iconKey={summary.iconKey} size="lg" />
-            <div>
-              <h2 className="text-lg font-bold text-[var(--text-primary)]">{summary.name}</h2>
-              <p className="mt-0.5 text-sm text-[var(--text-secondary)]">
-                {t.versionPrefix} {toLocalizedDigits(summary.version, useFaDigits)}
-              </p>
-              {summary.exePath && (
-                <p
-                  dir="ltr"
-                  className="mt-1 max-w-md truncate font-mono text-[11px] text-[var(--text-muted)]"
-                >
-                  {summary.exePath}
-                </p>
+      {/* App Identity — clean, uncrowded */}
+      <div className="flex items-center justify-between gap-4 rounded-3xl bg-[var(--bg-surface)] px-6 py-5 ring-1 ring-[var(--border-subtle)]">
+        <div className="flex min-w-0 items-center gap-4">
+          <AppIcon iconKey={summary.iconKey} size="lg" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="truncate text-lg font-bold text-[var(--text-primary)]">
+                {summary.name}
+              </h2>
+              {summary.isActive && (
+                <span
+                  title={t.activeNow}
+                  className="inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                />
               )}
             </div>
-          </div>
-
-          <div className="flex items-center gap-3 rounded-2xl bg-[var(--bg-elevated)] px-4 py-2.5">
-            <div className="text-center">
-              <div className="text-[11px] text-[var(--text-muted)]">{t.download}</div>
-              <div className="text-xs font-semibold text-[#0D6EFF]">
-                ↓ {formatSpeed(summary.rxBps, lang, persianDigits)}
-              </div>
-            </div>
-            <div className="h-6 w-px bg-[var(--border-subtle)]" />
-            <div className="text-center">
-              <div className="text-[11px] text-[var(--text-muted)]">{t.upload}</div>
-              <div className="text-xs font-semibold text-indigo-500">
-                ↑ {formatSpeed(summary.txBps, lang, persianDigits)}
-              </div>
-            </div>
+            <p className="mt-0.5 text-sm text-[var(--text-secondary)]">
+              {t.versionPrefix} {toLocalizedDigits(summary.version, useFaDigits)}
+              {summary.pids[0]
+                ? ` · PID ${toLocalizedDigits(summary.pids[0], useFaDigits)}`
+                : ''}
+            </p>
+            {summary.exePath && (
+              <button
+                type="button"
+                onClick={copyExePath}
+                className="mt-1 inline-flex max-w-xs items-center gap-1.5 truncate font-mono text-[11px] text-[var(--text-muted)] transition hover:text-[var(--text-secondary)]"
+                title={t.copyPath}
+              >
+                <span dir="ltr" className="truncate">
+                  {summary.exePath}
+                </span>
+                {copiedPath ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Period & Interface Filter Pill + Chart Card */}
-      <div className="rounded-3xl bg-[var(--bg-surface)] p-5 shadow-xs ring-1 ring-[var(--border-subtle)]">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          {/* Xiaomi-style Dropdown Summary Pill: امروز (Wi-Fi) ( ۶۵۹٫۹ مگابایت ) */}
+      {/* Period Filter + Minimal Chart */}
+      <div className="rounded-3xl bg-[var(--bg-surface)] px-6 py-5 ring-1 ring-[var(--border-subtle)]">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          {/* Screenshot-faithful selector: امروز (Wi-Fi) ( ۶۵۹٫۹ مگابایت ) ⌄ */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setFilterOpen((o) => !o)}
-              className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-elevated)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] transition hover:ring-1 hover:ring-[#0D6EFF]/40"
+              className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-elevated)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] transition hover:opacity-90"
             >
               <span>
-                {t.ranges[range]} ({t.interfaces[iface]}) (
-                {formatBytes(summary.totalBytes, lang, persianDigits)})
+                {t.ranges[range]} ({t.interfaces[iface]}) ({' '}
+                {formatBytes(summary.totalBytes, lang, persianDigits)} )
               </span>
-              <ChevronsUpDown size={15} className="text-[var(--text-muted)]" />
+              <ChevronsUpDown size={14} className="text-[var(--text-muted)]" />
             </button>
 
             {filterOpen && (
-              <div className="absolute start-0 top-full z-20 mt-2 w-72 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl">
+              <div className="absolute start-0 top-full z-20 mt-2 w-72 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-lg">
                 <div className="mb-2 text-[11px] font-semibold text-[var(--text-muted)]">
                   {lang === 'fa' ? 'بازه زمانی' : 'Time Range'}
                 </div>
@@ -183,7 +221,7 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
                         }}
                         className={`rounded-xl px-2.5 py-1.5 text-start text-xs font-medium transition ${
                           range === r
-                            ? 'bg-[#0D6EFF] text-white'
+                            ? 'bg-[var(--accent)] text-white'
                             : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-80'
                         }`}
                       >
@@ -207,7 +245,7 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
                       }}
                       className={`rounded-xl px-2.5 py-1.5 text-start text-xs font-medium transition ${
                         iface === kind
-                          ? 'bg-[#0D6EFF] text-white'
+                          ? 'bg-[var(--accent)] text-white'
                           : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-80'
                       }`}
                     >
@@ -219,14 +257,13 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
             )}
           </div>
 
-          {/* Chart Mode Switcher */}
-          <div className="inline-flex rounded-full bg-[var(--bg-elevated)] p-1 text-xs">
+          <div className="inline-flex rounded-full bg-[var(--bg-elevated)] p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setChartMode('hourly')}
               className={`rounded-full px-3 py-1 font-medium transition ${
                 chartMode === 'hourly'
-                  ? 'bg-[var(--bg-surface)] text-[#0D6EFF] shadow-xs'
+                  ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
                   : 'text-[var(--text-secondary)]'
               }`}
             >
@@ -237,7 +274,7 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
               onClick={() => setChartMode('live')}
               className={`rounded-full px-3 py-1 font-medium transition ${
                 chartMode === 'live'
-                  ? 'bg-[var(--bg-surface)] text-[#0D6EFF] shadow-xs'
+                  ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
                   : 'text-[var(--text-secondary)]'
               }`}
             >
@@ -254,52 +291,44 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
           persianDigits={persianDigits}
         />
 
-        {/* Mini interface split pills */}
-        <div className="mt-4 grid grid-cols-3 gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
-          <div className="flex items-center justify-between rounded-xl bg-[var(--bg-elevated)] px-3 py-2">
-            <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-              <Wifi size={13} className="text-[#0D6EFF]" /> Wi-Fi
-            </span>
-            <span className="font-semibold">
+        {/* Quiet inline breakdown by interface */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-secondary)]">
+          <span>
+            Wi-Fi:{' '}
+            <strong className="font-medium text-[var(--text-primary)]">
               {formatBytes(detail.wifiBytes, lang, persianDigits)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between rounded-xl bg-[var(--bg-elevated)] px-3 py-2">
-            <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-              <Cable size={13} className="text-emerald-500" /> Ethernet
-            </span>
-            <span className="font-semibold">
+            </strong>
+          </span>
+          <span>
+            Ethernet:{' '}
+            <strong className="font-medium text-[var(--text-primary)]">
               {formatBytes(detail.ethernetBytes, lang, persianDigits)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between rounded-xl bg-[var(--bg-elevated)] px-3 py-2">
-            <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-              <Smartphone size={13} className="text-amber-500" /> {t.interfaces.cellular}
-            </span>
-            <span className="font-semibold">
+            </strong>
+          </span>
+          <span>
+            {t.interfaces.cellular}:{' '}
+            <strong className="font-medium text-[var(--text-primary)]">
               {formatBytes(detail.cellularBytes, lang, persianDigits)}
-            </span>
-          </div>
+            </strong>
+          </span>
         </div>
       </div>
 
-      {/* Xiaomi-style "مدیریت اتصال شبکه" (Network Connection Management) */}
-      <div className="rounded-3xl bg-[var(--bg-surface)] p-5 shadow-xs ring-1 ring-[var(--border-subtle)]">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
+      {/* Xiaomi-style "مدیریت اتصال شبکه" */}
+      <div className="rounded-3xl bg-[var(--bg-surface)] px-6 py-5 ring-1 ring-[var(--border-subtle)]">
+        <div className="mb-2 flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-[var(--text-muted)]">
             {t.networkControlTitle}
           </h3>
           {!hasFirewallPrivilege && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-              <ShieldAlert size={12} />
+            <span className="text-[11px] text-amber-600 dark:text-amber-400">
               {t.privilegeWarn}
             </span>
           )}
         </div>
 
         <div className="divide-y divide-[var(--border-subtle)]">
-          {/* Cellular / Mobile Data */}
-          <div className="flex items-center justify-between py-3.5">
+          <div className="flex items-center justify-between py-4">
             <div>
               <div className="text-[15px] font-medium text-[var(--text-primary)]">
                 {t.cellularLabel}
@@ -309,14 +338,13 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
             <HyperSwitch
               checked={summary.rule.allowCellular}
               disabled={updatingKey === 'allowCellular'}
-              onChange={(v) => toggleRule('allowCellular', v)}
+              onChange={(v) => void toggleRule('allowCellular', v)}
               label={t.cellularLabel}
               isRtl={isRtl}
             />
           </div>
 
-          {/* Ethernet (Desktop Wired) */}
-          <div className="flex items-center justify-between py-3.5">
+          <div className="flex items-center justify-between py-4">
             <div>
               <div className="text-[15px] font-medium text-[var(--text-primary)]">
                 {t.ethernetLabel}
@@ -326,14 +354,13 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
             <HyperSwitch
               checked={summary.rule.allowEthernet}
               disabled={updatingKey === 'allowEthernet'}
-              onChange={(v) => toggleRule('allowEthernet', v)}
+              onChange={(v) => void toggleRule('allowEthernet', v)}
               label={t.ethernetLabel}
               isRtl={isRtl}
             />
           </div>
 
-          {/* Wi-Fi */}
-          <div className="flex items-center justify-between py-3.5">
+          <div className="flex items-center justify-between py-4">
             <div>
               <div className="text-[15px] font-medium text-[var(--text-primary)]">
                 {t.wifiLabel}
@@ -343,14 +370,13 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
             <HyperSwitch
               checked={summary.rule.allowWifi}
               disabled={updatingKey === 'allowWifi'}
-              onChange={(v) => toggleRule('allowWifi', v)}
+              onChange={(v) => void toggleRule('allowWifi', v)}
               label={t.wifiLabel}
               isRtl={isRtl}
             />
           </div>
 
-          {/* Background Data + Foreground / Background breakdown */}
-          <div className="py-3.5">
+          <div className="pt-4 pb-1">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-[15px] font-medium text-[var(--text-primary)]">
@@ -359,13 +385,13 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
                 <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
                   <span>
                     {t.foreground}{' '}
-                    <strong className="font-semibold text-[var(--text-primary)]">
+                    <strong className="font-medium text-[var(--text-primary)]">
                       {formatBytes(summary.foregroundBytes, lang, persianDigits)}
                     </strong>
                   </span>
                   <span>
                     {t.background}{' '}
-                    <strong className="font-semibold text-[var(--text-primary)]">
+                    <strong className="font-medium text-[var(--text-primary)]">
                       {formatBytes(summary.backgroundBytes, lang, persianDigits)}
                     </strong>
                   </span>
@@ -374,16 +400,15 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
               <HyperSwitch
                 checked={summary.rule.allowBackground}
                 disabled={updatingKey === 'allowBackground'}
-                onChange={(v) => toggleRule('allowBackground', v)}
+                onChange={(v) => void toggleRule('allowBackground', v)}
                 label={t.backgroundDataLabel}
                 isRtl={isRtl}
               />
             </div>
 
-            {/* Proportional Foreground / Background Bar */}
-            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+            <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
               <div
-                className="h-full rounded-full bg-[#0D6EFF] transition-all duration-300"
+                className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
                 style={{ width: `${fgPct}%` }}
               />
             </div>
@@ -391,50 +416,61 @@ export const AppDetailsView: React.FC<AppDetailsViewProps> = ({
         </div>
       </div>
 
-      {/* Active Connections Inspector */}
-      <div className="rounded-3xl bg-[var(--bg-surface)] p-5 shadow-xs ring-1 ring-[var(--border-subtle)]">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)]">
-            <Network size={16} className="text-[#0D6EFF]" />
-            {t.activeConnections} ({toLocalizedDigits(detail.connections.length, useFaDigits)})
-          </h3>
-          <Activity size={15} className="text-[var(--text-muted)]" />
-        </div>
+      {/* Collapsible Active Connections Drawer — keeps default view ultra-minimal */}
+      <div className="rounded-3xl bg-[var(--bg-surface)] px-6 py-4 ring-1 ring-[var(--border-subtle)]">
+        <button
+          type="button"
+          onClick={() => setShowSockets((s) => !s)}
+          className="flex w-full items-center justify-between text-xs font-medium text-[var(--text-secondary)]"
+        >
+          <span>
+            {showSockets ? t.hideConnections : t.showConnections} (
+            {toLocalizedDigits(detail.connections.length, useFaDigits)})
+          </span>
+          <ChevronDown
+            size={15}
+            className={`transition-transform duration-200 ${showSockets ? 'rotate-180' : ''}`}
+          />
+        </button>
 
-        {detail.connections.length === 0 ? (
-          <p className="py-4 text-center text-xs text-[var(--text-muted)]">{t.noConnections}</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
-                  <th className="py-2 text-start font-medium">{t.protocol}</th>
-                  <th className="py-2 text-start font-medium">{t.localAddr}</th>
-                  <th className="py-2 text-start font-medium">{t.remoteAddr}</th>
-                  <th className="py-2 text-start font-medium">{t.interfaceCol}</th>
-                  <th className="py-2 text-start font-medium">{t.state}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {detail.connections.slice(0, 15).map((c, i) => (
-                  <tr key={`${c.localAddr}-${c.remoteAddr}-${i}`} className="hover:bg-[var(--bg-elevated)]/60">
-                    <td className="py-2 font-mono font-semibold text-[#0D6EFF]">{c.protocol}</td>
-                    <td dir="ltr" className="py-2 font-mono text-[var(--text-secondary)]">
-                      {c.localAddr}
-                    </td>
-                    <td dir="ltr" className="py-2 font-mono text-[var(--text-primary)]">
-                      {c.remoteAddr}
-                    </td>
-                    <td className="py-2 text-[var(--text-secondary)]">{c.interfaceName}</td>
-                    <td className="py-2">
-                      <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px]">
-                        {c.state}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {showSockets && (
+          <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
+            {detail.connections.length === 0 ? (
+              <p className="py-2 text-center text-xs text-[var(--text-muted)]">{t.noConnections}</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
+                      <th className="py-2 text-start font-medium">{t.protocol}</th>
+                      <th className="py-2 text-start font-medium">{t.localAddr}</th>
+                      <th className="py-2 text-start font-medium">{t.remoteAddr}</th>
+                      <th className="py-2 text-start font-medium">{t.interfaceCol}</th>
+                      <th className="py-2 text-start font-medium">{t.state}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {detail.connections.slice(0, 15).map((c, i) => (
+                      <tr key={`${c.localAddr}-${c.remoteAddr}-${i}`}>
+                        <td className="py-2 font-mono font-medium text-[var(--accent)]">
+                          {c.protocol}
+                        </td>
+                        <td dir="ltr" className="py-2 font-mono text-[var(--text-secondary)]">
+                          {c.localAddr}
+                        </td>
+                        <td dir="ltr" className="py-2 font-mono text-[var(--text-primary)]">
+                          {c.remoteAddr}
+                        </td>
+                        <td className="py-2 text-[var(--text-secondary)]">{c.interfaceName}</td>
+                        <td className="py-2 font-mono text-[11px] text-[var(--text-muted)]">
+                          {c.state}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

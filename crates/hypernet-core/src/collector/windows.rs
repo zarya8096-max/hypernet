@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use chrono::Local;
 use windows::core::PWSTR;
@@ -23,7 +23,10 @@ use crate::storage::AppRecord;
 #[derive(Debug, Default)]
 struct WinState {
     prev_iface_bytes: HashMap<String, (u64, u64)>,
+    pid_cache: HashMap<u32, (String, String, String, String, String)>,
 }
+
+static WIN_ELEVATED_CACHE: OnceLock<bool> = OnceLock::new();
 
 pub struct WindowsCollector {
     state: Mutex<WinState>,
@@ -104,23 +107,41 @@ impl NetworkCollector for WindowsCollector {
         }
 
         let mut grouped: HashMap<String, AppAccum> = HashMap::new();
-        for conn in tcp_conns.into_iter().chain(udp_conns.into_iter()) {
+        let all_conns: Vec<ActiveConnection> =
+            tcp_conns.into_iter().chain(udp_conns.into_iter()).collect();
+        let active_pids: HashSet<u32> = all_conns.iter().map(|c| c.pid).filter(|&p| p > 0).collect();
+
+        let pid_map = {
+            let mut st = self.state.lock().unwrap();
+            st.pid_cache.retain(|pid, _| active_pids.contains(pid));
+            for pid in active_pids {
+                st.pid_cache.entry(pid).or_insert_with(|| {
+                    let (name, exe_path) = read_process_identity(pid);
+                    let app_id = make_app_id(&exe_path, &name);
+                    let (category, icon_key) = classify_app_meta(&name, &exe_path);
+                    (app_id, name, exe_path, category, icon_key)
+                });
+            }
+            st.pid_cache.clone()
+        };
+
+        for conn in all_conns {
             if conn.pid == 0 {
                 continue;
             }
-            let (name, exe_path) = read_process_identity(conn.pid);
-            let app_id = make_app_id(&exe_path, &name);
-            let (category, icon_key) = classify_app_meta(&name, &exe_path);
+            let Some((app_id, name, exe_path, category, icon_key)) = pid_map.get(&conn.pid) else {
+                continue;
+            };
             let is_fg = fg_pid == Some(conn.pid);
 
             let entry = grouped.entry(app_id.clone()).or_insert_with(|| AppAccum {
                 app: AppRecord {
-                    app_id,
-                    name,
-                    exe_path,
+                    app_id: app_id.clone(),
+                    name: name.clone(),
+                    exe_path: exe_path.clone(),
                     version: "1.0".to_string(),
-                    category,
-                    icon_key,
+                    category: category.clone(),
+                    icon_key: icon_key.clone(),
                 },
                 pids: Vec::new(),
                 is_foreground: false,
@@ -362,9 +383,11 @@ fn detect_foreground_pid() -> Option<u32> {
 }
 
 fn is_windows_elevated() -> bool {
-    std::process::Command::new("net")
-        .arg("session")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    *WIN_ELEVATED_CACHE.get_or_init(|| {
+        std::process::Command::new("net")
+            .arg("session")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })
 }

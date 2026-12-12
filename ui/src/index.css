@@ -2,34 +2,80 @@
 
 @theme {
   --font-sans: "Vazirmatn", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --color-hyper-blue: #0D6EFF;
-  --color-hyper-blue-hover: #0B5ED7;
 }
 
-:root {
+/* Theme 1: HyperOS Pure Light (Default, faithful to Xiaomi Settings) */
+:root,
+[data-theme="light"] {
   color-scheme: light;
+  --accent: #0D6EFF;
+  --accent-hover: #0B5ED7;
+  --accent-soft: rgba(13, 110, 255, 0.09);
+  --accent-secondary: #6366F1;
   --bg-canvas: #F7F8FA;
   --bg-surface: #FFFFFF;
   --bg-elevated: #F2F4F7;
   --text-primary: #111827;
   --text-secondary: #6B7280;
   --text-muted: #9CA3AF;
-  --border-subtle: #EAECEF;
+  --border-subtle: #ECEEF2;
   --grid-dashed: #E5E7EB;
   --switch-off: #D1D5DB;
 }
 
+/* Theme 2: Midnight Slate (Dark) */
+[data-theme="dark"],
 .dark {
   color-scheme: dark;
-  --bg-canvas: #0B0E14;
-  --bg-surface: #131822;
-  --bg-elevated: #1B2230;
+  --accent: #3B82F6;
+  --accent-hover: #2563EB;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-secondary: #818CF8;
+  --bg-canvas: #0B0D12;
+  --bg-surface: #13161E;
+  --bg-elevated: #1B202C;
   --text-primary: #F3F4F6;
   --text-secondary: #9CA3AF;
   --text-muted: #6B7280;
-  --border-subtle: #1F2937;
-  --grid-dashed: #1F2937;
+  --border-subtle: #1E2430;
+  --grid-dashed: #1F2633;
   --switch-off: #374151;
+}
+
+/* Theme 3: Warm Paper (Editorial Minimal Light) */
+[data-theme="paper"] {
+  color-scheme: light;
+  --accent: #1D4ED8;
+  --accent-hover: #1E40AF;
+  --accent-soft: rgba(29, 78, 216, 0.08);
+  --accent-secondary: #B45309;
+  --bg-canvas: #F8F5EE;
+  --bg-surface: #FFFEFA;
+  --bg-elevated: #F1ECE1;
+  --text-primary: #1C1917;
+  --text-secondary: #57534E;
+  --text-muted: #A8A29E;
+  --border-subtle: #E7E1D5;
+  --grid-dashed: #E2DACB;
+  --switch-off: #D6D0C4;
+}
+
+/* Theme 4: Nordic Sage (Serene Cool Minimal) */
+[data-theme="nordic"] {
+  color-scheme: light;
+  --accent: #0F766E;
+  --accent-hover: #115E59;
+  --accent-soft: rgba(15, 118, 110, 0.09);
+  --accent-secondary: #0284C7;
+  --bg-canvas: #F1F5F6;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #E6ECEE;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #94A3B8;
+  --border-subtle: #E2E8EA;
+  --grid-dashed: #DCE3E6;
+  --switch-off: #CBD5E1;
 }
 
 body {
@@ -37,12 +83,13 @@ body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   margin: 0;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
-/* Custom sleek scrollbars */
+/* Minimal scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -50,10 +97,10 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(156, 163, 175, 0.35);
+  background: rgba(156, 163, 175, 0.3);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(156, 163, 175, 0.55);
+  background: rgba(156, 163, 175, 0.5);
 }

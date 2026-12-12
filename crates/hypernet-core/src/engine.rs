@@ -20,7 +20,11 @@ struct LiveCache {
     bps_by_app: HashMap<String, (u64, u64)>,
     conns_by_app: HashMap<String, Vec<ActiveConnection>>,
     last_sample_ts: i64,
+    last_flush_ts: i64,
+    pending_increments: Vec<UsageIncrement>,
+    known_apps: std::collections::HashSet<String>,
     capabilities: Option<SystemCapabilities>,
+    cached_settings: Option<AppSettings>,
 }
 
 pub struct HyperNetEngine {
@@ -74,13 +78,22 @@ impl HyperNetEngine {
     }
 
     pub fn poll_once(&self) -> Result<LiveSnapshot> {
-        let settings = self.storage.get_settings()?;
+        self.poll_internal(true)
+    }
+
+    pub fn poll_background_only(&self) -> Result<()> {
+        let _ = self.poll_internal(false)?;
+        Ok(())
+    }
+
+    fn poll_internal(&self, include_apps: bool) -> Result<LiveSnapshot> {
+        let settings = self.get_settings()?;
         let sample = self.collector.sample();
         let now = sample.timestamp;
 
-        let prev_ts = {
+        let (prev_ts, known_apps) = {
             let live = self.live.lock().unwrap();
-            live.last_sample_ts
+            (live.last_sample_ts, live.known_apps.clone())
         };
         let elapsed_secs = if prev_ts > 0 && now > prev_ts {
             (now - prev_ts) as u64
@@ -93,6 +106,7 @@ impl HyperNetEngine {
         let mut new_fg = HashMap::new();
         let mut new_bps = HashMap::new();
         let mut new_conns = HashMap::new();
+        let mut new_known = known_apps;
         let mut total_rx_bps = 0u64;
         let mut total_tx_bps = 0u64;
 
@@ -114,8 +128,11 @@ impl HyperNetEngine {
                 });
             }
 
-            if app_sample.interface_deltas.is_empty() {
+            if app_sample.interface_deltas.is_empty() && !new_known.contains(&app_id) {
                 self.storage.upsert_app(&app_sample.app, now)?;
+                new_known.insert(app_id.clone());
+            } else if !app_sample.interface_deltas.is_empty() {
+                new_known.insert(app_id.clone());
             }
 
             let rx_bps = app_rx / elapsed_secs;
@@ -148,21 +165,69 @@ impl HyperNetEngine {
             increments.extend(sim.increments);
         }
 
-        if !increments.is_empty() {
-            self.storage.record_increments(&increments)?;
+        // Check if any app with allow_background == false changed foreground state
+        let fg_transitions: Vec<(String, bool)> = {
+            let live = self.live.lock().unwrap();
+            new_fg
+                .iter()
+                .filter_map(|(aid, &is_fg)| {
+                    if live.fg_by_app.get(aid).copied() != Some(is_fg) {
+                        Some((aid.clone(), is_fg))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        if !fg_transitions.is_empty() {
+            if let Ok(rules) = self.storage.get_all_rules() {
+                for (aid, is_fg) in fg_transitions {
+                    if let Some(rule) = rules.get(&aid) {
+                        if !rule.allow_background {
+                            let exe_path = self
+                                .storage
+                                .get_app(&aid)
+                                .ok()
+                                .flatten()
+                                .map(|a| a.exe_path)
+                                .unwrap_or_default();
+                            let _ = self.firewall.apply_rule(&exe_path, rule, is_fg);
+                        }
+                    }
+                }
+            }
         }
 
-        {
+        let to_flush: Option<Vec<UsageIncrement>> = {
             let mut live = self.live.lock().unwrap();
             live.pids_by_app = new_pids;
             live.fg_by_app = new_fg;
             live.bps_by_app = new_bps;
             live.conns_by_app = new_conns;
+            live.known_apps = new_known;
             live.last_sample_ts = now;
             live.capabilities = Some(sample.capabilities.clone());
+            live.pending_increments.extend(increments);
+
+            if !live.pending_increments.is_empty()
+                && (now - live.last_flush_ts >= 8 || live.pending_increments.len() >= 64)
+            {
+                live.last_flush_ts = now;
+                Some(std::mem::take(&mut live.pending_increments))
+            } else {
+                None
+            }
+        };
+
+        if let Some(batch) = to_flush {
+            self.storage.record_increments(&batch)?;
         }
 
-        let apps = self.get_apps(TimeRange::Today, InterfaceKind::All)?;
+        let apps = if include_apps {
+            self.get_apps(TimeRange::Today, InterfaceKind::All)?
+        } else {
+            Vec::new()
+        };
         Ok(LiveSnapshot {
             timestamp: now,
             live_rx_bps: total_rx_bps,
@@ -170,6 +235,18 @@ impl HyperNetEngine {
             apps,
             capabilities: sample.capabilities,
         })
+    }
+
+    pub fn flush_pending(&self) -> Result<()> {
+        let batch = {
+            let mut live = self.live.lock().unwrap();
+            if live.pending_increments.is_empty() {
+                return Ok(());
+            }
+            live.last_flush_ts = Local::now().timestamp();
+            std::mem::take(&mut live.pending_increments)
+        };
+        self.storage.record_increments(&batch)
     }
 
     fn simulate_tick(&self, now: i64, elapsed_secs: u64) -> SimTick {
@@ -278,6 +355,7 @@ impl HyperNetEngine {
         range: TimeRange,
         interface_filter: InterfaceKind,
     ) -> Result<Vec<AppUsageSummary>> {
+        self.flush_pending()?;
         let mut summaries = self.storage.query_app_summaries(range, interface_filter)?;
         let live = self.live.lock().unwrap();
         for item in &mut summaries {
@@ -416,11 +494,24 @@ impl HyperNetEngine {
     }
 
     pub fn get_settings(&self) -> Result<AppSettings> {
-        self.storage.get_settings()
+        {
+            let live = self.live.lock().unwrap();
+            if let Some(ref s) = live.cached_settings {
+                return Ok(s.clone());
+            }
+        }
+        let s = self.storage.get_settings()?;
+        let mut live = self.live.lock().unwrap();
+        live.cached_settings = Some(s.clone());
+        Ok(s)
     }
 
     pub fn save_settings(&self, settings: AppSettings) -> Result<AppSettings> {
         self.storage.save_settings(&settings)?;
+        {
+            let mut live = self.live.lock().unwrap();
+            live.cached_settings = Some(settings.clone());
+        }
         if settings.demo_mode {
             let apps = self
                 .storage
@@ -433,14 +524,18 @@ impl HyperNetEngine {
     }
 
     pub fn enable_demo_seed(&self) -> Result<()> {
-        let mut s = self.storage.get_settings()?;
+        let mut s = self.get_settings()?;
         s.demo_mode = true;
-        self.storage.save_settings(&s)?;
+        self.save_settings(s)?;
         self.storage.seed_demo_data()?;
         Ok(())
     }
 
     pub fn reset_usage(&self) -> Result<()> {
+        {
+            let mut live = self.live.lock().unwrap();
+            live.pending_increments.clear();
+        }
         self.storage.clear_usage()
     }
 

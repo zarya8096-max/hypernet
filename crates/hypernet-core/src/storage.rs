@@ -62,6 +62,9 @@ impl Storage {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -2000;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS apps (

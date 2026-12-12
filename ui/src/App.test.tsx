@@ -15,8 +15,8 @@ describe('i18n formatBytes', () => {
   });
 });
 
-describe('App UI', () => {
-  it('renders Xiaomi-inspired details screen and toggles Wi-Fi switch', async () => {
+describe('App UI & Usability', () => {
+  it('renders Xiaomi-inspired details screen, toggles Wi-Fi and Block All, and switches theme/language', async () => {
     render(<App />);
 
     await waitFor(() => {
@@ -30,6 +30,28 @@ describe('App UI', () => {
     fireEvent.click(wifiSwitch);
     await waitFor(() => {
       expect(wifiSwitch).toHaveAttribute('aria-checked', 'false');
+    });
+
+    // Switch to Settings tab and test curated themes + English LTR switch
+    fireEvent.click(screen.getByRole('button', { name: 'تنظیمات' }));
+    await waitFor(() => {
+      expect(screen.getByText('کاغذی گرم')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'کاغذی گرم' }));
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute('data-theme')).toBe('paper');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'English (LTR)' }));
+    await waitFor(() => {
+      expect(document.documentElement.dir).toBe('ltr');
+      expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
+    });
+
+    // Navigate to Overview
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    await waitFor(() => {
+      expect(screen.getByText('Monthly Data Plan & Quota')).toBeInTheDocument();
     });
   });
 });

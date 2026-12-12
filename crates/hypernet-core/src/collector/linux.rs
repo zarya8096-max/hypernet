@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use chrono::Local;
 
@@ -10,9 +10,22 @@ use crate::collector::{classify_app_meta, make_app_id, AppSample, CollectedSampl
 use crate::models::{ActiveConnection, InterfaceKind, SystemCapabilities};
 use crate::storage::AppRecord;
 
+#[derive(Debug, Clone)]
+struct CachedIdentity {
+    app_id: String,
+    name: String,
+    exe_path: String,
+    category: String,
+    icon_key: String,
+}
+
 #[derive(Debug, Default)]
 struct LinuxState {
     prev_iface_bytes: HashMap<String, (u64, u64)>,
+    inode_to_pid: HashMap<u64, u32>,
+    pid_cache: HashMap<u32, CachedIdentity>,
+    iface_kinds: HashMap<String, InterfaceKind>,
+    last_iface_scan: i64,
 }
 
 pub struct LinuxCollector {
@@ -43,32 +56,52 @@ pub struct RawSocket {
     pub is_established: bool,
 }
 
+static LINUX_CAPABILITIES_CACHE: OnceLock<(bool, String, bool)> = OnceLock::new();
+
+fn cached_privs() -> &'static (bool, String, bool) {
+    LINUX_CAPABILITIES_CACHE.get_or_init(|| {
+        let has_net_admin = is_effective_root() || has_cap_net_admin();
+        let fw_backend = detect_linux_firewall_backend();
+        let has_proc_net = Path::new("/proc/net/tcp").exists();
+        (has_net_admin, fw_backend, has_proc_net)
+    })
+}
+
 impl NetworkCollector for LinuxCollector {
     fn capabilities(&self) -> SystemCapabilities {
-        let ifaces = read_interface_kinds();
-        let active_interfaces: Vec<String> = ifaces
+        let iface_kinds = {
+            let mut st = self.state.lock().unwrap();
+            let now = Local::now().timestamp();
+            if st.iface_kinds.is_empty() || now - st.last_iface_scan > 15 {
+                st.iface_kinds = read_interface_kinds();
+                st.last_iface_scan = now;
+            }
+            st.iface_kinds.clone()
+        };
+
+        let active_interfaces: Vec<String> = iface_kinds
             .keys()
             .filter(|n| *n != "lo")
             .cloned()
             .collect();
-        let is_root = is_effective_root();
-        let has_proc_net = Path::new("/proc/net/tcp").exists();
+        let (has_net_admin, fw_backend, has_proc_net) = cached_privs();
 
         SystemCapabilities {
             os_name: std::env::consts::OS.to_string(),
-            firewall_backend: detect_linux_firewall_backend(),
-            collector_backend: if has_proc_net {
-                "Linux /proc/net + socket-inode mapper".to_string()
+            firewall_backend: fw_backend.clone(),
+            collector_backend: if *has_proc_net {
+                "Linux /proc/net + incremental inode cache".to_string()
             } else {
                 "Restricted /proc".to_string()
             },
-            has_firewall_privilege: is_root,
-            has_packet_privilege: is_root,
+            has_firewall_privilege: *has_net_admin,
+            has_packet_privilege: *has_net_admin,
             active_interfaces,
-            status_message: if is_root {
-                "Running with elevated network privileges".to_string()
-            } else if has_proc_net {
-                "Monitoring active sockets; firewall toggles require root/pkexec".to_string()
+            status_message: if *has_net_admin {
+                "Firewall enforcement active (root / CAP_NET_ADMIN)".to_string()
+            } else if *has_proc_net {
+                "Monitoring active sockets; grant CAP_NET_ADMIN or run via pkexec/sudo to enforce firewall toggles"
+                    .to_string()
             } else {
                 "Limited procfs visibility in sandbox; enable Demo Mode to preview full history"
                     .to_string()
@@ -79,37 +112,85 @@ impl NetworkCollector for LinuxCollector {
     fn sample(&self) -> CollectedSample {
         let now = Local::now().timestamp();
         let caps = self.capabilities();
-        let iface_kinds = read_interface_kinds();
         let iface_counters = read_proc_net_dev();
-        let default_iface = read_default_interface(&iface_kinds);
-        let fg_pid = detect_foreground_pid();
+        let sockets = read_all_sockets();
 
-        // Compute per-interface byte deltas since last poll
-        let mut iface_deltas: HashMap<InterfaceKind, (u64, u64)> = HashMap::new();
-        {
+        let (iface_deltas, iface_kinds, inode_to_pid, pid_identities) = {
             let mut st = self.state.lock().unwrap();
+            if st.iface_kinds.is_empty() || now - st.last_iface_scan > 15 {
+                st.iface_kinds = read_interface_kinds();
+                st.last_iface_scan = now;
+            }
+
+            let mut deltas: HashMap<InterfaceKind, (u64, u64)> = HashMap::new();
             for (iface, (rx, tx)) in &iface_counters {
                 if iface == "lo" {
                     continue;
                 }
-                let kind = iface_kinds
+                let kind = st
+                    .iface_kinds
                     .get(iface)
                     .copied()
                     .unwrap_or_else(|| classify_interface_name(iface));
                 if let Some((prev_rx, prev_tx)) = st.prev_iface_bytes.get(iface) {
                     let drx = rx.saturating_sub(*prev_rx);
                     let dtx = tx.saturating_sub(*prev_tx);
-                    let entry = iface_deltas.entry(kind).or_insert((0, 0));
-                    entry.0 += drx;
-                    entry.1 += dtx;
+                    if drx > 0 || dtx > 0 {
+                        let entry = deltas.entry(kind).or_insert((0, 0));
+                        entry.0 += drx;
+                        entry.1 += dtx;
+                    }
                 }
                 st.prev_iface_bytes.insert(iface.clone(), (*rx, *tx));
             }
-        }
 
-        // Read sockets and map inodes -> PIDs
-        let sockets = read_all_sockets();
-        let inode_to_pid = map_socket_inodes_to_pids();
+            // Incremental inode -> pid cache: only scan /proc/<pid>/fd when unknown inodes appear
+            let active_inodes: HashSet<u64> = sockets.iter().map(|s| s.inode).collect();
+            st.inode_to_pid.retain(|inode, _| active_inodes.contains(inode));
+
+            let missing_inodes: HashSet<u64> = active_inodes
+                .iter()
+                .copied()
+                .filter(|inode| !st.inode_to_pid.contains_key(inode))
+                .collect();
+
+            if !missing_inodes.is_empty() {
+                let discovered = find_missing_socket_pids(&missing_inodes);
+                st.inode_to_pid.extend(discovered);
+            }
+
+            // Prune exited PIDs and resolve only new PIDs
+            let active_pids: HashSet<u32> = st.inode_to_pid.values().copied().collect();
+            st.pid_cache.retain(|pid, _| active_pids.contains(pid));
+            for pid in active_pids {
+                st.pid_cache.entry(pid).or_insert_with(|| {
+                    let (name, exe_path) = read_pid_identity(pid);
+                    let app_id = make_app_id(&exe_path, &name);
+                    let (category, icon_key) = classify_app_meta(&name, &exe_path);
+                    CachedIdentity {
+                        app_id,
+                        name,
+                        exe_path,
+                        category,
+                        icon_key,
+                    }
+                });
+            }
+
+            (
+                deltas,
+                st.iface_kinds.clone(),
+                st.inode_to_pid.clone(),
+                st.pid_cache.clone(),
+            )
+        };
+
+        let default_iface = read_default_interface(&iface_kinds);
+        let default_kind = iface_kinds
+            .get(&default_iface)
+            .copied()
+            .unwrap_or(InterfaceKind::Wifi);
+        let fg_pid = detect_foreground_pid();
 
         let mut pid_sockets: HashMap<u32, Vec<&RawSocket>> = HashMap::new();
         for sock in &sockets {
@@ -118,7 +199,6 @@ impl NetworkCollector for LinuxCollector {
             }
         }
 
-        // Group PIDs by app_id (executable path or comm)
         struct AppAccum {
             app: AppRecord,
             pids: Vec<u32>,
@@ -128,41 +208,33 @@ impl NetworkCollector for LinuxCollector {
         }
 
         let mut grouped: HashMap<String, AppAccum> = HashMap::new();
-        let default_kind = iface_kinds
-            .get(&default_iface)
-            .copied()
-            .unwrap_or(InterfaceKind::Wifi);
-
         for (pid, socks) in pid_sockets {
-            let (name, exe_path) = read_pid_identity(pid);
-            let app_id = make_app_id(&exe_path, &name);
-            let (category, icon_key) = classify_app_meta(&name, &exe_path);
+            let Some(ident) = pid_identities.get(&pid) else {
+                continue;
+            };
             let is_fg = fg_pid == Some(pid);
-
-            let entry = grouped.entry(app_id.clone()).or_insert_with(|| AppAccum {
-                app: AppRecord {
-                    app_id,
-                    name,
-                    exe_path,
-                    version: "1.0".to_string(),
-                    category,
-                    icon_key,
-                },
-                pids: Vec::new(),
-                is_foreground: false,
-                connections: Vec::new(),
-                active_weight: 0,
-            });
+            let entry = grouped
+                .entry(ident.app_id.clone())
+                .or_insert_with(|| AppAccum {
+                    app: AppRecord {
+                        app_id: ident.app_id.clone(),
+                        name: ident.name.clone(),
+                        exe_path: ident.exe_path.clone(),
+                        version: "1.0".to_string(),
+                        category: ident.category.clone(),
+                        icon_key: ident.icon_key.clone(),
+                    },
+                    pids: Vec::new(),
+                    is_foreground: false,
+                    connections: Vec::new(),
+                    active_weight: 0,
+                });
             entry.pids.push(pid);
             if is_fg {
                 entry.is_foreground = true;
             }
             for s in socks {
-                if s.is_established {
-                    entry.active_weight += 3;
-                } else {
-                    entry.active_weight += 1;
-                }
+                entry.active_weight += if s.is_established { 3 } else { 1 };
                 entry.connections.push(ActiveConnection {
                     protocol: s.protocol.clone(),
                     local_addr: s.local_addr.clone(),
@@ -175,9 +247,6 @@ impl NetworkCollector for LinuxCollector {
             }
         }
 
-        // Distribute interface deltas across active socket-owning apps proportionally
-        // (When running unprivileged without AF_PACKET/eBPF, this tracks real system interface deltas
-        // across active communicating apps; when privileged, eBPF/INET_DIAG refines this.)
         let total_weight: u64 = grouped.values().map(|a| a.active_weight).sum();
         let apps = grouped
             .into_values()
@@ -219,6 +288,20 @@ fn is_effective_root() -> bool {
                 let parts: Vec<&str> = rest.split_whitespace().collect();
                 if parts.get(1) == Some(&"0") {
                     return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Checks Linux effective capability bit 12 (CAP_NET_ADMIN) in /proc/self/status.
+pub fn has_cap_net_admin() -> bool {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("CapEff:") {
+                if let Ok(mask) = u64::from_str_radix(rest.trim(), 16) {
+                    return (mask & (1 << 12)) != 0;
                 }
             }
         }
@@ -320,7 +403,7 @@ fn read_proc_net_dev() -> HashMap<String, (u64, u64)> {
 }
 
 fn read_all_sockets() -> Vec<RawSocket> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(64);
     for (path, proto, is_v6) in [
         ("/proc/net/tcp", "TCP", false),
         ("/proc/net/tcp6", "TCP6", true),
@@ -349,7 +432,8 @@ pub fn parse_proc_net_table(content: &str, proto: &str, is_v6: bool) -> Vec<RawS
         if inode == 0 {
             continue;
         }
-        let is_established = state_code == "01" || (proto.starts_with("UDP") && !remote_addr.ends_with(":0"));
+        let is_established =
+            state_code == "01" || (proto.starts_with("UDP") && !remote_addr.ends_with(":0"));
         list.push(RawSocket {
             protocol: proto.to_string(),
             local_addr,
@@ -412,12 +496,16 @@ fn format_proc_addr(hex_addr_port: &str, is_v6: bool) -> String {
     hex_addr_port.to_string()
 }
 
-fn map_socket_inodes_to_pids() -> HashMap<u64, u32> {
-    let mut map = HashMap::new();
+/// Scans `/proc/<pid>/fd` ONLY until all `missing` socket inodes are resolved.
+fn find_missing_socket_pids(missing: &HashSet<u64>) -> HashMap<u64, u32> {
+    let mut found = HashMap::with_capacity(missing.len());
     let Ok(proc_entries) = fs::read_dir("/proc") else {
-        return map;
+        return found;
     };
     for entry in proc_entries.flatten() {
+        if found.len() >= missing.len() {
+            break;
+        }
         let fname = entry.file_name();
         let Some(pid_str) = fname.to_str() else {
             continue;
@@ -425,25 +513,26 @@ fn map_socket_inodes_to_pids() -> HashMap<u64, u32> {
         let Ok(pid) = pid_str.parse::<u32>() else {
             continue;
         };
-        let fd_dir = entry.path().join("fd");
-        let Ok(fds) = fs::read_dir(fd_dir) else {
+        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
             continue;
         };
-        let mut seen = HashSet::new();
         for fd in fds.flatten() {
             if let Ok(target) = fs::read_link(fd.path()) {
                 let s = target.to_string_lossy();
                 if let Some(rest) = s.strip_prefix("socket:[").and_then(|x| x.strip_suffix(']')) {
                     if let Ok(inode) = rest.parse::<u64>() {
-                        if seen.insert(inode) {
-                            map.insert(inode, pid);
+                        if missing.contains(&inode) {
+                            found.insert(inode, pid);
+                            if found.len() >= missing.len() {
+                                return found;
+                            }
                         }
                     }
                 }
             }
         }
     }
-    map
+    found
 }
 
 fn read_pid_identity(pid: u32) -> (String, String) {
@@ -466,7 +555,6 @@ fn read_pid_identity(pid: u32) -> (String, String) {
 }
 
 fn detect_foreground_pid() -> Option<u32> {
-    // Only query X11 if DISPLAY is set; never fail or block
     if std::env::var_os("DISPLAY").is_none() {
         return None;
     }
