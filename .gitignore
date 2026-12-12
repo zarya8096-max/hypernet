@@ -1,0 +1,27 @@
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock
+
+# Node / Frontend
+ui/node_modules/
+ui/dist/
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
